@@ -1,0 +1,11 @@
+{
+  "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json",
+  "name": "modass-ng",
+  "version-semver": "0.7.4",
+  "builtin-baseline": "c5a15727ee70fddf0296f0d8aafc3f58916fefac",
+  "dependencies": [
+    "freetype",
+    "harfbuzz",
+    "fribidi"
+  ]
+}

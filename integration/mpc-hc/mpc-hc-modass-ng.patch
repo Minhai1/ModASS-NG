@@ -1,0 +1,128 @@
+diff --git a/include/moreuuids.h b/include/moreuuids.h
+index fa4a907..ebe1d21 100644
+--- a/include/moreuuids.h
++++ b/include/moreuuids.h
+@@ -1530,6 +1530,9 @@ DEFINE_GUID(CLSID_XySubFilter, 0x2DFCB782, 0xEC20, 0x4A7C, 0xB5, 0x30, 0x45, 0x7
+ // XySubFilterAutoLoader - {6B237877-902B-4C6C-92F6-E63169A5166C}
+ DEFINE_GUID(CLSID_XySubFilter_AutoLoader, 0x6B237877, 0x902B, 0x4C6C, 0x92, 0xF6, 0xE6, 0x31, 0x69, 0xA5, 0x16, 0x6C);
+
++// ModASS-NG Subtitle Renderer - {12938426-35FF-4889-93D0-DA6A3CC2201F}
++DEFINE_GUID(CLSID_ModASSSubtitleRenderer, 0x12938426, 0x35FF, 0x4889, 0x93, 0xD0, 0xDA, 0x6A, 0x3C, 0xC2, 0x20, 0x1F);
++
+ // sanear (internal version)
+ // SaneAudioRenderer::Factory::GetFilterGuid() is the right way do optain it,
+ // but we link DSUtil to everything and consequently will have to link sanear to everything.
+diff --git a/src/mpc-hc/AppSettings.cpp b/src/mpc-hc/AppSettings.cpp
+index 1dc6f03..ff02d62 100644
+--- a/src/mpc-hc/AppSettings.cpp
++++ b/src/mpc-hc/AppSettings.cpp
+@@ -832,6 +832,8 @@ CAppSettings::SubtitleRenderer CAppSettings::GetSubtitleRenderer() const
+             return IsSubtitleRendererSupported(SubtitleRenderer::INTERNAL, iDSVideoRendererType) ? eSubtitleRenderer : SubtitleRenderer::VS_FILTER;
+         case SubtitleRenderer::XY_SUB_FILTER:
+             return IsSubtitleRendererSupported(SubtitleRenderer::XY_SUB_FILTER, iDSVideoRendererType) ? eSubtitleRenderer : SubtitleRenderer::VS_FILTER;
++        case SubtitleRenderer::MODASS_NG:
++            return IsSubtitleRendererSupported(SubtitleRenderer::MODASS_NG, iDSVideoRendererType) ? eSubtitleRenderer : SubtitleRenderer::VS_FILTER;
+         default:
+             return eSubtitleRenderer;
+     }
+@@ -846,6 +848,8 @@ bool CAppSettings::IsSubtitleRendererRegistered(SubtitleRenderer eSubtitleRender
+             return IsCLSIDRegistered(CLSID_VSFilter);
+         case SubtitleRenderer::XY_SUB_FILTER:
+             return IsCLSIDRegistered(CLSID_XySubFilter);
++        case SubtitleRenderer::MODASS_NG:
++            return IsCLSIDRegistered(CLSID_ModASSSubtitleRenderer);
+         case SubtitleRenderer::NONE:
+             return true;
+         default:
+@@ -873,6 +877,7 @@ bool CAppSettings::IsSubtitleRendererSupported(SubtitleRenderer eSubtitleRendere
+             return true;
+
+         case SubtitleRenderer::XY_SUB_FILTER:
++        case SubtitleRenderer::MODASS_NG:
+             switch (videoRenderer) {
+                 case VIDRNDT_DS_VMR9RENDERLESS:
+                 case VIDRNDT_DS_EVR_CUSTOM:
+diff --git a/src/mpc-hc/AppSettings.h b/src/mpc-hc/AppSettings.h
+index 620cc12..962e8f6 100644
+--- a/src/mpc-hc/AppSettings.h
++++ b/src/mpc-hc/AppSettings.h
+@@ -978,6 +978,7 @@ public:
+         XY_SUB_FILTER,
+         RESERVED, // unused
+         NONE,
++        MODASS_NG,
+     };
+
+     SubtitleRenderer GetSubtitleRenderer() const;
+diff --git a/src/mpc-hc/FGManager.cpp b/src/mpc-hc/FGManager.cpp
+index 621b40e..55cf12b 100644
+--- a/src/mpc-hc/FGManager.cpp
++++ b/src/mpc-hc/FGManager.cpp
+@@ -2800,6 +2800,14 @@ void CFGManagerCustom::InsertSubtitleFilters(bool IsPreview)
+             m_transform.AddTail(DEBUG_NEW CFGFilterRegistry(CLSID_AssFilter, MERIT64_DO_NOT_USE));
+             m_transform.AddTail(DEBUG_NEW CFGFilterRegistry(CLSID_AssFilter_AutoLoader, MERIT64_DO_NOT_USE));
+             break;
++        case CAppSettings::SubtitleRenderer::MODASS_NG:
++            m_transform.AddTail(DEBUG_NEW CFGFilterRegistry(CLSID_VSFilter, MERIT64_DO_NOT_USE));
++            m_transform.AddTail(DEBUG_NEW CFGFilterRegistry(CLSID_VSFilter2, MERIT64_DO_NOT_USE));
++            m_transform.AddTail(DEBUG_NEW CFGFilterRegistry(CLSID_XySubFilter, MERIT64_DO_NOT_USE));
++            m_transform.AddTail(DEBUG_NEW CFGFilterRegistry(CLSID_XySubFilter_AutoLoader, MERIT64_DO_NOT_USE));
++            m_transform.AddTail(DEBUG_NEW CFGFilterRegistry(CLSID_AssFilter, MERIT64_DO_NOT_USE));
++            m_transform.AddTail(DEBUG_NEW CFGFilterRegistry(CLSID_AssFilter_AutoLoader, MERIT64_DO_NOT_USE));
++            break;
+         case CAppSettings::SubtitleRenderer::NONE:
+             m_transform.AddTail(DEBUG_NEW CFGFilterRegistry(CLSID_VSFilter, MERIT64_DO_NOT_USE));
+             m_transform.AddTail(DEBUG_NEW CFGFilterRegistry(CLSID_VSFilter2, MERIT64_DO_NOT_USE));
+diff --git a/src/mpc-hc/MainFrm.cpp b/src/mpc-hc/MainFrm.cpp
+index 40c0ddc..f8bea15 100644
+--- a/src/mpc-hc/MainFrm.cpp
++++ b/src/mpc-hc/MainFrm.cpp
+@@ -14235,6 +14235,17 @@ void CMainFrame::OpenCreateGraphObject(OpenMediaData* pOMD)
+         throw (UINT)IDS_MAINFRM_80;
+     }
+
++    // Pinless subtitle providers must be added explicitly after the custom
++    // graph manager has been fully constructed. Adding one from the graph
++    // manager's base-class constructor can enter its critical section before
++    // the derived graph object is ready.
++    if (s.GetSubtitleRenderer() == CAppSettings::SubtitleRenderer::MODASS_NG) {
++        CComPtr<IBaseFilter> pModASS;
++        if (SUCCEEDED(pModASS.CoCreateInstance(CLSID_ModASSSubtitleRenderer))) {
++            m_pGB->AddFilter(pModASS, L"ModASS-NG Subtitle Renderer");
++        }
++    }
++
+     if (!m_pGB_preview) {
+         m_bUseSeekPreview = false;
+     }
+@@ -19688,7 +19699,7 @@ void CMainFrame::CleanGraph()
+
+         // XySubFilter doesn't have any pins connected when it is reading
+         // external subtitles
+-        if (GetCLSID(pBF) == CLSID_XySubFilter) {
++        if (GetCLSID(pBF) == CLSID_XySubFilter || GetCLSID(pBF) == CLSID_ModASSSubtitleRenderer) {
+             continue;
+         }
+
+diff --git a/src/mpc-hc/PPageOutput.cpp b/src/mpc-hc/PPageOutput.cpp
+index 8664f6e..49dcdf1 100644
+--- a/src/mpc-hc/PPageOutput.cpp
++++ b/src/mpc-hc/PPageOutput.cpp
+@@ -578,6 +578,9 @@ void CPPageOutput::UpdateSubtitleRendererList()
+             case CAppSettings::SubtitleRenderer::XY_SUB_FILTER:
+                 sName = ResStr(IDS_SUBTITLE_RENDERER_XY_SUB_FILTER);
+                 break;
++            case CAppSettings::SubtitleRenderer::MODASS_NG:
++                sName = _T("ModASS-NG");
++                break;
+             case CAppSettings::SubtitleRenderer::NONE:
+                 sName = ResStr(IDS_SUBTITLE_RENDERER_NONE);
+                 break;
+@@ -598,6 +601,7 @@ void CPPageOutput::UpdateSubtitleRendererList()
+     addSubtitleRenderer(CAppSettings::SubtitleRenderer::INTERNAL);
+     addSubtitleRenderer(CAppSettings::SubtitleRenderer::VS_FILTER);
+     addSubtitleRenderer(CAppSettings::SubtitleRenderer::XY_SUB_FILTER);
++    addSubtitleRenderer(CAppSettings::SubtitleRenderer::MODASS_NG);
+     addSubtitleRenderer(CAppSettings::SubtitleRenderer::NONE);
+     m_SubtitleRendererCtrl.SetCurSel(0);
+     if (m_SubtitleRendererCtrl.IsWindowEnabled()) {
